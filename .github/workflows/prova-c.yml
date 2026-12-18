@@ -67,6 +67,25 @@ jobs:
           mkdir -v -p build/web
           godot --headless --path . --export-release "Web" "$PWD/build/web/index.html"
 
+      # Android debug: keystore di debug gia' nel container godot-ci,
+      # nessun segreto vero. La firma release con Secrets e' una prova separata.
+      - name: "Export Android (APK debug)"
+        run: |
+          mkdir -v -p build/android
+          godot --headless --path . --export-debug "Android" "$PWD/build/android/lumpo-ghiande-prova.apk"
+          test -s build/android/lumpo-ghiande-prova.apk
+          ls -lh build/android
+
+      - name: "Verifica firma APK"
+        run: |
+          APKSIGNER=$(ls /usr/lib/android-sdk/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -z "$APKSIGNER" ]; then
+            APKSIGNER=$(find "${ANDROID_HOME:-/usr/lib/android-sdk}" -name apksigner -type f 2>/dev/null | sort -V | tail -1)
+          fi
+          test -n "$APKSIGNER"
+          echo "apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs build/android/lumpo-ghiande-prova.apk | head -20
+
       # Nessun upload-artifact di proposito: quota storage artefatti gia' piena.
       # La prova si chiude nel runner con dimensioni e hash nel riepilogo.
       - name: "Verifica export (dimensioni e SHA-256)"
@@ -78,6 +97,7 @@ jobs:
           test -s build/web/index.html
           test -s build/web/index.wasm
           test -s build/web/index.pck
+          test -s build/android/lumpo-ghiande-prova.apk
           {
             echo "## Prova C — esito"
             echo ""
@@ -89,8 +109,9 @@ jobs:
             echo "| File | Byte | SHA-256 |"
             echo "|---|---:|---|"
             for f in build/linux/lumpo-ghiande-prova.x86_64 build/linux/lumpo-ghiande-prova.pck \
-                     build/web/index.html build/web/index.wasm build/web/index.pck; do
+                     build/web/index.html build/web/index.wasm build/web/index.pck \
+                     build/android/lumpo-ghiande-prova.apk; do
               echo "| $f | $(stat -c%s "$f") | $(sha256sum "$f" | cut -d' ' -f1) |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-          ls -lh build/linux build/web
+          ls -lh build/linux build/web build/android
