@@ -2,3 +2,5 @@
 build/
 addons/gut/
 *.log
+*.keystore
+*.jks
