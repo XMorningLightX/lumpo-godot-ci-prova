@@ -90,49 +90,52 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, urllib.request
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          tag = os.environ["TAG"]
-          token = os.environ["GH_TOKEN"]
-          apk = pathlib.Path("build/android/lumpo-ghiande-prova.apk")
-          assert apk.is_file(), f"APK mancante: {apk} cwd={pathlib.Path.cwd()}"
-          sha = hashlib.sha256(apk.read_bytes()).hexdigest()
-          pathlib.Path(str(apk) + ".sha256").write_text(f"{sha}  {apk.name}\n")
-          body = (
-              "APK debug del laboratorio CI Godot (Lumpo raccoglie ghiande).\n\n"
-              f"- Dimensione: {apk.stat().st_size} byte\n"
-              f"- SHA-256: `{sha}`\n"
-              "- Firma: keystore di debug pubblico e condiviso del container godot-ci. "
-              "Solo prova sul proprio telefono, non distribuzione, non Play Store.\n"
-              "- Permessi Android: nessuno (verificato con aapt2 in CI).\n"
-              "- Il gioco non usa rete e non salva dati.\n"
-          )
-          headers = {
-              "Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.github+json",
-              "Content-Type": "application/json",
+          node - <<'JS'
+          const fs = require("fs");
+          const crypto = require("crypto");
+          const repo = process.env.GITHUB_REPOSITORY;
+          const tag = process.env.TAG;
+          const apkPath = "build/android/lumpo-ghiande-prova.apk";
+          if (!fs.existsSync(apkPath)) { console.error("APK mancante:", apkPath); process.exit(1); }
+          const apk = fs.readFileSync(apkPath);
+          const sha = crypto.createHash("sha256").update(apk).digest("hex");
+          const shaText = sha + "  lumpo-ghiande-prova.apk" + String.fromCharCode(10);
+          fs.writeFileSync(apkPath + ".sha256", shaText);
+          const body = [
+            "APK debug del laboratorio CI Godot (Lumpo raccoglie ghiande).",
+            "",
+            "- Dimensione: " + apk.length + " byte",
+            "- SHA-256: `" + sha + "`",
+            "- Firma: keystore di debug pubblico e condiviso del container godot-ci. Solo prova sul proprio telefono, non distribuzione, non Play Store.",
+            "- Permessi Android: nessuno (verificato con aapt2 in CI).",
+            "- Il gioco non usa rete e non salva dati.",
+          ].join(String.fromCharCode(10));
+          const headers = {
+            "Authorization": "Bearer " + process.env.GH_TOKEN,
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+          };
+          async function post(url, data, ctype) {
+            const resp = await fetch(url, { method: "POST", headers: { ...headers, "Content-Type": ctype }, body: data, signal: AbortSignal.timeout(60000) });
+            const text = await resp.text();
+            if (!resp.ok) { console.error("HTTP", resp.status, text); process.exit(1); }
+            return JSON.parse(text);
           }
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/releases",
-              data=json.dumps({"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"], "name": f"Laboratorio {tag}", "body": body}).encode(),
-              headers=headers, method="POST",
-          )
-          with urllib.request.urlopen(req, timeout=60) as resp:
-              release = json.load(resp)
-          upload_url = release["upload_url"].split("{")[0]
-          for path, ctype in [(apk, "application/vnd.android.package-archive"),
-                              (pathlib.Path(str(apk) + ".sha256"), "text/plain")]:
-              req = urllib.request.Request(
-                  f"{upload_url}?name={path.name}",
-                  data=path.read_bytes(),
-                  headers={**headers, "Content-Type": ctype}, method="POST",
-              )
-              with urllib.request.urlopen(req, timeout=60) as resp:
-                  asset = json.load(resp)
-              print("asset:", asset["name"], asset["size"], asset["browser_download_url"])
-          print("release:", release["html_url"])
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write(f"## Release laboratorio\n\n{release['html_url']}\n\nSHA-256 APK: `{sha}`\n")
-          PY
+          (async () => {
+            const release = await post("https://api.github.com/repos/" + repo + "/releases",
+              JSON.stringify({ tag_name: tag, target_commitish: process.env.GITHUB_SHA, name: "Laboratorio " + tag, body }),
+              "application/json");
+            const uploadUrl = release.upload_url.split("{")[0];
+            for (const [name, data, ctype] of [
+              ["lumpo-ghiande-prova.apk", apk, "application/vnd.android.package-archive"],
+              ["lumpo-ghiande-prova.apk.sha256", Buffer.from(shaText), "text/plain"],
+            ]) {
+              const asset = await post(uploadUrl + "?name=" + name, data, ctype);
+              console.log("asset:", asset.name, asset.size, asset.browser_download_url);
+            }
+            console.log("release:", release.html_url);
+            const nl = String.fromCharCode(10);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              "## Release laboratorio" + nl + nl + release.html_url + nl + nl + "SHA-256 APK: `" + sha + "`" + nl);
+          })();
+          JS
