@@ -1,0 +1,96 @@
+name: "Prova C — GUT + export Godot 4.7.2"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prova-c-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-export:
+    name: "Test GUT + export Linux/Web"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: barichello/godot-ci:4.7.2
+    env:
+      GODOT_VERSION: "4.7.2"
+      GUT_COMMIT: "aeb5d4f3f7f0a6c9b5e178876d6c99b791fda605"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: "Setup template di export"
+        run: |
+          mkdir -v -p ~/.local/share/godot/export_templates/ ~/.config/
+          if [ -d /root/.config/godot ]; then mv /root/.config/godot ~/.config/godot; fi
+          mv "/root/.local/share/godot/export_templates/${GODOT_VERSION}.stable" \
+             ~/.local/share/godot/export_templates/
+          godot --version
+
+      - name: "Installa GUT 9.7.1 a commit fissato"
+        run: |
+          git clone --quiet https://github.com/bitwes/Gut.git /tmp/gut
+          git -C /tmp/gut checkout --quiet "$GUT_COMMIT"
+          mkdir -p addons
+          cp -r /tmp/gut/addons/gut addons/gut
+          test -f addons/gut/gut_cmdln.gd
+
+      - name: "Import progetto"
+        run: godot --headless --path . --import
+
+      - name: "Test GUT"
+        shell: bash
+        run: |
+          set -o pipefail
+          godot --headless -d --path . -s addons/gut/gut_cmdln.gd \
+            -gdir=res://test -gexit 2>&1 | tee gut.log
+          if grep -qi "Nothing was run" gut.log; then
+            echo "::error::GUT non ha eseguito nessun test: falso verde, CI rossa."
+            exit 1
+          fi
+          grep -E "Tests|Passing|Failing" gut.log | tail -5 || true
+
+      - name: "Export Linux"
+        run: |
+          mkdir -v -p build/linux
+          godot --headless --path . --export-release "Linux" "$PWD/build/linux/lumpo-ghiande-prova.x86_64"
+
+      - name: "Export Web"
+        run: |
+          mkdir -v -p build/web
+          godot --headless --path . --export-release "Web" "$PWD/build/web/index.html"
+
+      # Nessun upload-artifact di proposito: quota storage artefatti gia' piena.
+      # La prova si chiude nel runner con dimensioni e hash nel riepilogo.
+      - name: "Verifica export (dimensioni e SHA-256)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s build/linux/lumpo-ghiande-prova.x86_64
+          test -s build/linux/lumpo-ghiande-prova.pck
+          test -s build/web/index.html
+          test -s build/web/index.wasm
+          test -s build/web/index.pck
+          {
+            echo "## Prova C — esito"
+            echo ""
+            echo "Godot ${GODOT_VERSION}, GUT 9.7.1 (commit ${GUT_COMMIT})"
+            echo ""
+            echo "Test GUT (dal log):"
+            grep -E "Tests|Passing|Failing" gut.log | tail -5 | sed 's/^/- /' || true
+            echo ""
+            echo "| File | Byte | SHA-256 |"
+            echo "|---|---:|---|"
+            for f in build/linux/lumpo-ghiande-prova.x86_64 build/linux/lumpo-ghiande-prova.pck \
+                     build/web/index.html build/web/index.wasm build/web/index.pck; do
+              echo "| $f | $(stat -c%s "$f") | $(sha256sum "$f" | cut -d' ' -f1) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh build/linux build/web
