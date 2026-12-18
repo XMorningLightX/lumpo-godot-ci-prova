@@ -20,15 +20,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:
-      image: barichello/godot-ci:4.7.2
+      image: barichello/godot-ci:4.7.2@sha256:cdcca31e9194fd59a68a63f4b1b9c3981716819c520cd6f7966c5d72ca7246bd
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     env:
       GODOT_VERSION: "4.7.2"
+      GUT_COMMIT: "aeb5d4f3f7f0a6c9b5e178876d6c99b791fda605"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: "Setup template di export"
         run: |
@@ -38,8 +41,28 @@ jobs:
              ~/.local/share/godot/export_templates/
           godot --version
 
+      - name: "Installa GUT 9.7.1 a commit fissato"
+        run: |
+          git clone --quiet https://github.com/bitwes/Gut.git /tmp/gut
+          git -C /tmp/gut checkout --quiet "$GUT_COMMIT"
+          mkdir -p addons
+          cp -r /tmp/gut/addons/gut addons/gut
+          test -f addons/gut/gut_cmdln.gd
+
       - name: "Import progetto"
         run: godot --headless --path . --import
+
+      # Cancello qualita': Pages non pubblica se i test sono rossi.
+      - name: "Test GUT (cancello prima del deploy)"
+        shell: bash
+        run: |
+          set -o pipefail
+          godot --headless -d --path . -s addons/gut/gut_cmdln.gd \
+            -gdir=res://test -gexit 2>&1 | tee gut.log
+          if grep -qi "Nothing was run" gut.log; then
+            echo "::error::GUT non ha eseguito nessun test: falso verde, niente deploy."
+            exit 1
+          fi
 
       - name: "Export Web"
         run: |
@@ -51,15 +74,15 @@ jobs:
           ls -lh build/web
 
       - name: "Configura Pages"
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
         with:
           enablement: true
 
       - name: "Carica artefatto Pages"
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: build/web
 
       - name: "Deploy su GitHub Pages"
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
