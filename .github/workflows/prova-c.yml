@@ -14,17 +14,19 @@ concurrency:
 
 jobs:
   test-export:
-    name: "Test GUT + export Linux/Web"
+    name: "Test GUT + export Linux/Web/Android"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:
-      image: barichello/godot-ci:4.7.2
+      image: barichello/godot-ci:4.7.2@sha256:cdcca31e9194fd59a68a63f4b1b9c3981716819c520cd6f7966c5d72ca7246bd
     env:
       GODOT_VERSION: "4.7.2"
       GUT_COMMIT: "aeb5d4f3f7f0a6c9b5e178876d6c99b791fda605"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: "Setup template di export"
         run: |
@@ -77,7 +79,9 @@ jobs:
           ls -lh build/android
 
       - name: "Verifica firma APK"
+        shell: bash
         run: |
+          set -euo pipefail
           APKSIGNER=$(ls /usr/lib/android-sdk/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
           if [ -z "$APKSIGNER" ]; then
             APKSIGNER=$(find "${ANDROID_HOME:-/usr/lib/android-sdk}" -name apksigner -type f 2>/dev/null | sort -V | tail -1)
@@ -85,6 +89,23 @@ jobs:
           test -n "$APKSIGNER"
           echo "apksigner: $APKSIGNER"
           "$APKSIGNER" verify --verbose --print-certs build/android/lumpo-ghiande-prova.apk | head -20
+
+      # Il gioco non usa rete ne' dati: l'APK non deve chiedere permessi Android.
+      - name: "Verifica permessi APK (nessuno atteso)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAPT2=$(ls /usr/lib/android-sdk/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          if [ -z "$AAPT2" ]; then
+            AAPT2=$(find "${ANDROID_HOME:-/usr/lib/android-sdk}" -name aapt2 -type f 2>/dev/null | sort -V | tail -1)
+          fi
+          test -n "$AAPT2"
+          "$AAPT2" dump permissions build/android/lumpo-ghiande-prova.apk | tee permessi-apk.txt
+          if grep -q "android.permission" permessi-apk.txt; then
+            echo "::error::L'APK chiede permessi Android non previsti."
+            exit 1
+          fi
+          echo "Nessun permesso android.permission nell'APK." >> "$GITHUB_STEP_SUMMARY"
 
       # Nessun upload-artifact di proposito: quota storage artefatti gia' piena.
       # La prova si chiude nel runner con dimensioni e hash nel riepilogo.
