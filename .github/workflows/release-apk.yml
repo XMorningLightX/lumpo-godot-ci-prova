@@ -1,0 +1,136 @@
+name: "Laboratorio — release APK debug scaricabile"
+
+# Solo manuale: pubblica una GitHub Release con l'APK debug del laboratorio.
+# Firma debug pubblica e condivisa: solo per prova sul proprio telefono,
+# mai distribuzione. La firma release vera richiede keystore proprio nei Secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag della release"
+        required: true
+        default: "laboratorio-v0.2.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: "Build APK debug + GitHub Release"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: barichello/godot-ci:4.7.2@sha256:cdcca31e9194fd59a68a63f4b1b9c3981716819c520cd6f7966c5d72ca7246bd
+    env:
+      GODOT_VERSION: "4.7.2"
+      GUT_COMMIT: "aeb5d4f3f7f0a6c9b5e178876d6c99b791fda605"
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: "Setup template di export"
+        run: |
+          mkdir -v -p ~/.local/share/godot/export_templates/ ~/.config/
+          if [ -d /root/.config/godot ]; then mv /root/.config/godot ~/.config/godot; fi
+          mv "/root/.local/share/godot/export_templates/${GODOT_VERSION}.stable" \
+             ~/.local/share/godot/export_templates/
+          godot --version
+
+      - name: "Installa GUT 9.7.1 a commit fissato"
+        run: |
+          git clone --quiet https://github.com/bitwes/Gut.git /tmp/gut
+          git -C /tmp/gut checkout --quiet "$GUT_COMMIT"
+          mkdir -p addons
+          cp -r /tmp/gut/addons/gut addons/gut
+
+      - name: "Import progetto"
+        run: godot --headless --path . --import
+
+      - name: "Test GUT (cancello prima della release)"
+        shell: bash
+        run: |
+          set -o pipefail
+          godot --headless -d --path . -s addons/gut/gut_cmdln.gd \
+            -gdir=res://test -gexit 2>&1 | tee gut.log
+          if grep -qi "Nothing was run" gut.log; then
+            echo "::error::GUT non ha eseguito nessun test: niente release."
+            exit 1
+          fi
+
+      - name: "Export Android (APK debug)"
+        run: |
+          mkdir -v -p build/android
+          godot --headless --path . --export-debug "Android" "$PWD/build/android/lumpo-ghiande-prova.apk"
+          test -s build/android/lumpo-ghiande-prova.apk
+
+      - name: "Verifica firma e permessi APK"
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(ls /usr/lib/android-sdk/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --verbose --print-certs build/android/lumpo-ghiande-prova.apk | head -20
+          AAPT2=$(ls /usr/lib/android-sdk/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT2" dump permissions build/android/lumpo-ghiande-prova.apk | tee permessi-apk.txt
+          if grep -q "android.permission" permessi-apk.txt; then
+            echo "::error::L'APK chiede permessi Android non previsti."
+            exit 1
+          fi
+          (cd build/android && sha256sum lumpo-ghiande-prova.apk | tee lumpo-ghiande-prova.apk.sha256)
+          ls -lh build/android
+
+      - name: "Crea GitHub Release con APK e hash"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          token = os.environ["GH_TOKEN"]
+          apk = pathlib.Path("build/android/lumpo-ghiande-prova.apk")
+          sha = pathlib.Path("build/android/lumpo-ghiande-prova.apk.sha256").read_text().split()[0]
+          body = (
+              "APK debug del laboratorio CI Godot (Lumpo raccoglie ghiande).\n\n"
+              f"- Dimensione: {apk.stat().st_size} byte\n"
+              f"- SHA-256: `{sha}`\n"
+              "- Firma: keystore di debug pubblico e condiviso del container godot-ci. "
+              "Solo prova sul proprio telefono, non distribuzione, non Play Store.\n"
+              "- Permessi Android: nessuno (verificato con aapt2 in CI).\n"
+              "- Il gioco non usa rete e non salva dati.\n"
+          )
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json",
+          }
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases",
+              data=json.dumps({"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"], "name": f"Laboratorio {tag}", "body": body}).encode(),
+              headers=headers, method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=60) as resp:
+              release = json.load(resp)
+          upload_url = release["upload_url"].split("{")[0]
+          for path, ctype in [(apk, "application/vnd.android.package-archive"),
+                              (pathlib.Path(str(apk) + ".sha256"), "text/plain")]:
+              req = urllib.request.Request(
+                  f"{upload_url}?name={path.name}",
+                  data=path.read_bytes(),
+                  headers={**headers, "Content-Type": ctype}, method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  asset = json.load(resp)
+              print("asset:", asset["name"], asset["size"], asset["browser_download_url"])
+          print("release:", release["html_url"])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"## Release laboratorio\n\n{release['html_url']}\n\nSHA-256 APK: `{sha}`\n")
+          PY
