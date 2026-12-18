@@ -91,13 +91,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, urllib.request
+          import hashlib, json, os, pathlib, urllib.request
 
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["TAG"]
           token = os.environ["GH_TOKEN"]
           apk = pathlib.Path("build/android/lumpo-ghiande-prova.apk")
-          sha = pathlib.Path("build/android/lumpo-ghiande-prova.apk.sha256").read_text().split()[0]
+          assert apk.is_file(), f"APK mancante: {apk} cwd={pathlib.Path.cwd()}"
+          sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+          pathlib.Path(str(apk) + ".sha256").write_text(f"{sha}  {apk.name}\n")
           body = (
               "APK debug del laboratorio CI Godot (Lumpo raccoglie ghiande).\n\n"
               f"- Dimensione: {apk.stat().st_size} byte\n"
