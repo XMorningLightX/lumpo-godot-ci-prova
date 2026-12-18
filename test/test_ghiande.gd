@@ -1,0 +1,25 @@
+extends GutTest
+## Test GUT sulla logica pura. Se GUT non trova test, la CI deve fallire:
+## il workflow controlla anche che l'output non dica "Nothing was run".
+
+
+func test_raccogli_somma() -> void:
+	assert_eq(Ghiande.raccogli(7, 5), 12)
+
+
+func test_raccogli_ignora_negativi() -> void:
+	assert_eq(Ghiande.raccogli(-3, 4), 4)
+	assert_eq(Ghiande.raccogli(4, -9), 4)
+
+
+func test_livello_cresce_ogni_dieci() -> void:
+	assert_eq(Ghiande.livello(0), 1)
+	assert_eq(Ghiande.livello(9), 1)
+	assert_eq(Ghiande.livello(10), 2)
+	assert_eq(Ghiande.livello(25), 3)
+
+
+func test_mancano_al_prossimo_livello() -> void:
+	assert_eq(Ghiande.mancano_al_prossimo_livello(0), 10)
+	assert_eq(Ghiande.mancano_al_prossimo_livello(7), 3)
+	assert_eq(Ghiande.mancano_al_prossimo_livello(10), 10)
